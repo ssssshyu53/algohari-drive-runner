@@ -1,0 +1,115 @@
+name: Drive Meet to MP3 Telegram Converter
+
+on:
+  workflow_dispatch:
+    inputs:
+      file_id:
+        description: "Google Drive File ID"
+        required: false
+        default: ""
+        type: string
+      file_name:
+        description: "Original Drive file name"
+        required: false
+        default: ""
+        type: string
+      folder_id:
+        description: "Google Drive Folder ID (optional recursive download)"
+        required: false
+        default: ""
+        type: string
+      batch_files:
+        description: "JSON array of [{id,name}] for fast batched folder delivery"
+        required: false
+        default: ""
+        type: string
+      quality_mode:
+        description: "Conversion preset (high, compact, or studio)"
+        required: false
+        default: "high"
+        type: string
+      recipients:
+        description: "Comma-separated Telegram Chat IDs"
+        required: false
+        default: ""
+        type: string
+      status_msgs:
+        description: "JSON map of {chat_id: message_id} for progress cleanup"
+        required: false
+        default: "{}"
+        type: string
+      callback_url:
+        description: "Cloudflare Worker /callback URL"
+        required: false
+        default: ""
+        type: string
+      bot_profile:
+        description: "Target bot profile (prod or test)"
+        required: false
+        default: "prod"
+        type: string
+
+concurrency:
+  group: drive-meet-converter-${{ github.event.inputs.bot_profile || 'prod' }}
+  cancel-in-progress: false
+
+jobs:
+  convert_and_send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout automation files only
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            bots/drive_meet_automation
+            assets/images/sheikh-avatar.jpg
+            assets/images/icons/sheikh-notif-192.png
+
+      - name: Restore Telegram MTProto session
+        uses: actions/cache@v4
+        with:
+          path: .tg_state
+          key: tg-state-${{ github.event.inputs.bot_profile || 'prod' }}-${{ github.run_id }}
+          restore-keys: |
+            tg-state-${{ github.event.inputs.bot_profile || 'prod' }}-
+
+      - name: Set up Python 3.12 with pip cache
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "bots/drive_meet_automation/requirements.txt"
+
+      - name: Ensure FFmpeg is available
+        run: |
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+
+      - name: Install Python dependencies (fast check)
+        run: |
+          python -c "import requests, gdown, PIL, telethon, cryptg" 2>/dev/null || pip install --disable-pip-version-check -q -r bots/drive_meet_automation/requirements.txt
+
+      - name: Convert to MP3 and send to Telegram
+        env:
+          INPUT_FILE_ID: ${{ github.event.inputs.file_id }}
+          INPUT_FILE_NAME: ${{ github.event.inputs.file_name }}
+          INPUT_FOLDER_ID: ${{ github.event.inputs.folder_id }}
+          INPUT_BATCH_FILES: ${{ github.event.inputs.batch_files }}
+          INPUT_QUALITY_MODE: ${{ github.event.inputs.quality_mode }}
+          INPUT_RECIPIENTS: ${{ github.event.inputs.recipients }}
+          INPUT_STATUS_MSGS: ${{ github.event.inputs.status_msgs }}
+          INPUT_CALLBACK_URL: ${{ github.event.inputs.callback_url }}
+          INPUT_BOT_PROFILE: ${{ github.event.inputs.bot_profile }}
+          DRIVE_MEET_BOT_TOKEN: ${{ secrets.DRIVE_MEET_BOT_TOKEN }}
+          DRIVE_MEET_TEST_BOT_TOKEN: ${{ secrets.DRIVE_MEET_TEST_BOT_TOKEN }}
+          GOOGLE_DRIVE_API_KEY: ${{ secrets.GOOGLE_DRIVE_API_KEY }}
+          DRIVE_MEET_CALLBACK_SECRET: ${{ secrets.DRIVE_MEET_CALLBACK_SECRET }}
+          DRIVE_MEET_TEST_CALLBACK_SECRET: ${{ secrets.DRIVE_MEET_TEST_CALLBACK_SECRET }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          SHEIKH_CHAT_ID: ${{ secrets.SHEIKH_CHAT_ID }}
+          SUPERVISOR_FALLBACK_CHAT_ID: ${{ secrets.SUPERVISOR_FALLBACK_CHAT_ID }}
+          KNOWN_USERNAMES_JSON: ${{ secrets.KNOWN_USERNAMES_JSON }}
+        run: |
+          python bots/drive_meet_automation/converter.py
